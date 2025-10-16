@@ -10,7 +10,6 @@ from enum import Enum
 from pydantic import BaseModel
 import aiohttp as aiohttp
 from dotenv import load_dotenv
-from firecrawl import Firecrawl
 
 load_dotenv()
 

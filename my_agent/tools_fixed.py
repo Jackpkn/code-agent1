@@ -91,6 +91,418 @@ class AgentResponse(BaseModel):
 
 # ==================== SECURITY HELPERS ====================
 
+async def create_file_async(
+        repo_path: str,
+        file_path: str,
+        content: str,
+        overwrite: bool = False
+) -> Dict[str, Any]:
+    """Create a new file with given content."""
+    try:
+        full_path = Path(repo_path) / file_path
+
+        # Security: Ensure path is within repo
+        if not str(full_path.resolve()).startswith(str(Path(repo_path).resolve())):
+            return {
+                "status": "error",
+                "message": "Security error: Path outside repository"
+            }
+
+        # Check if file exists
+        if full_path.exists() and not overwrite:
+            return {
+                "status": "error",
+                "message": f"File already exists: {file_path}. Use overwrite=True to replace."
+            }
+
+        # Create parent directories if needed
+        full_path.parent.mkdir(parents=True, exist_ok=True)
+
+        # Write content
+        loop = asyncio.get_event_loop()
+        with ThreadPoolExecutor() as executor:
+            await loop.run_in_executor(
+                executor,
+                lambda: full_path.write_text(content, encoding='utf-8')
+            )
+
+        return {
+            "status": "success",
+            "message": f"File created: {file_path}",
+            "file": str(file_path),
+            "lines": len(content.split('\n'))
+        }
+
+    except Exception as e:
+        return {
+            "status": "error",
+            "message": f"Failed to create file: {str(e)}"
+        }
+
+
+async def modify_file_async(
+        repo_path: str,
+        file_path: str,
+        old_content: str,
+        new_content: str
+) -> Dict[str, Any]:
+    """Modify existing file by replacing old_content with new_content."""
+    try:
+        full_path = Path(repo_path) / file_path
+
+        if not full_path.exists():
+            return {
+                "status": "error",
+                "message": f"File not found: {file_path}"
+            }
+
+        # Read current content
+        loop = asyncio.get_event_loop()
+        with ThreadPoolExecutor() as executor:
+            current_content = await loop.run_in_executor(
+                executor,
+                lambda: full_path.read_text(encoding='utf-8')
+            )
+
+        # Check if old_content exists
+        if old_content not in current_content:
+            return {
+                "status": "error",
+                "message": "Old content not found in file. Content may have changed."
+            }
+
+        # Replace content
+        modified_content = current_content.replace(old_content, new_content, 1)
+
+        # Write back
+        with ThreadPoolExecutor() as executor:
+            await loop.run_in_executor(
+                executor,
+                lambda: full_path.write_text(
+                    modified_content, encoding='utf-8')
+            )
+
+        return {
+            "status": "success",
+            "message": f"File modified: {file_path}",
+            "file": str(file_path),
+            "changes": f"Replaced {len(old_content)} chars with {len(new_content)} chars"
+        }
+
+    except Exception as e:
+        return {
+            "status": "error",
+            "message": f"Failed to modify file: {str(e)}"
+        }
+
+
+async def delete_file_async(
+        repo_path: str,
+        file_path: str,
+        confirm: bool = False
+) -> Dict[str, Any]:
+    """Delete a file (requires confirmation)."""
+    try:
+        if not confirm:
+            return {
+                "status": "error",
+                "message": "Deletion requires confirm=True parameter for safety"
+            }
+
+        full_path = Path(repo_path) / file_path
+
+        if not full_path.exists():
+            return {
+                "status": "error",
+                "message": f"File not found: {file_path}"
+            }
+
+        # Delete file
+        loop = asyncio.get_event_loop()
+        with ThreadPoolExecutor() as executor:
+            await loop.run_in_executor(
+                executor,
+                lambda: full_path.unlink()
+            )
+
+        return {
+            "status": "success",
+            "message": f"File deleted: {file_path}"
+        }
+
+    except Exception as e:
+        return {
+            "status": "error",
+            "message": f"Failed to delete file: {str(e)}"
+        }
+
+
+async def append_to_file_async(
+        repo_path: str,
+        file_path: str,
+        content: str,
+        create_if_missing: bool = True
+) -> Dict[str, Any]:
+    """Append content to end of file."""
+    try:
+        full_path = Path(repo_path) / file_path
+
+        if not full_path.exists():
+            if create_if_missing:
+                full_path.parent.mkdir(parents=True, exist_ok=True)
+                existing_content = ""
+            else:
+                return {
+                    "status": "error",
+                    "message": f"File not found: {file_path}"
+                }
+        else:
+            loop = asyncio.get_event_loop()
+            with ThreadPoolExecutor() as executor:
+                existing_content = await loop.run_in_executor(
+                    executor,
+                    lambda: full_path.read_text(encoding='utf-8')
+                )
+
+        # Append content
+        new_content = existing_content + (
+            "\n" if existing_content and not existing_content.endswith("\n") else "") + content
+
+        loop = asyncio.get_event_loop()
+        with ThreadPoolExecutor() as executor:
+            await loop.run_in_executor(
+                executor,
+                lambda: full_path.write_text(new_content, encoding='utf-8')
+            )
+
+        return {
+            "status": "success",
+            "message": f"Content appended to: {file_path}",
+            "file": str(file_path),
+            "added_lines": len(content.split('\n'))
+        }
+
+    except Exception as e:
+        return {
+            "status": "error",
+            "message": f"Failed to append to file: {str(e)}"
+        }
+
+
+async def set_file_content_async(
+        repo_path: str,
+        file_path: str,
+        content: str,
+        create_if_missing: bool = False
+) -> Dict[str, Any]:
+    """Replace entire file content. By default, fails if file doesn't exist.
+
+    Safety:
+    - Validates the path is within the repo.
+    - Will not create new files unless create_if_missing=True.
+    """
+    # Validate path
+    is_valid, error_msg, full_path = validate_path(repo_path, file_path)
+    if not is_valid:
+        return {"status": "error", "message": error_msg}
+
+    try:
+        # Ensure parent directory exists when creating
+        if not full_path.exists():
+            if not create_if_missing:
+                return {
+                    "status": "error",
+                    "message": f"File not found: {file_path}. Pass create_if_missing=True to create it."
+                }
+            full_path.parent.mkdir(parents=True, exist_ok=True)
+
+        loop = asyncio.get_event_loop()
+        with ThreadPoolExecutor() as executor:
+            await loop.run_in_executor(
+                executor,
+                lambda: full_path.write_text(content, encoding='utf-8')
+            )
+
+        created = not full_path.exists()  # not accurate post-write; compute earlier
+        # Recompute existence correctly
+        existed_after_write = full_path.exists()
+
+        return {
+            "status": "success",
+            "message": ("File created: " if create_if_missing and existed_after_write else "File updated: ") + str(file_path),
+            "file": str(file_path),
+            "lines": len(content.split('\n'))
+        }
+    except Exception as e:
+        return {"status": "error", "message": f"Failed to set content: {str(e)}"}
+
+    except Exception as e:
+        return {
+            "status": "error",
+            "message": f"Failed to append to file: {str(e)}"
+        }
+
+
+async def run_command_async(
+        repo_path: str,
+        command: str,
+        timeout: int = 30
+) -> Dict[str, Any]:
+    """Run shell command in repository directory (for testing, linting, etc.)."""
+    try:
+        # Security: Whitelist allowed commands
+        allowed_prefixes = [
+            "npm test", "npm run", "pytest", "python -m pytest",
+            "eslint", "flake8", "mypy", "black", "prettier",
+            "git status", "git diff", "git log"
+        ]
+
+        if not any(command.startswith(prefix) for prefix in allowed_prefixes):
+            return {
+                "status": "error",
+                "message": f"Command not allowed. Allowed: {', '.join(allowed_prefixes)}"
+            }
+
+        # Run command
+        process = await asyncio.create_subprocess_shell(
+            command,
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.PIPE,
+            cwd=repo_path
+        )
+
+        stdout, stderr = await asyncio.wait_for(
+            process.communicate(),
+            timeout=timeout
+        )
+
+        return {
+            "status": "success",
+            "command": command,
+            "exit_code": process.returncode,
+            # Limit output
+            "stdout": stdout.decode('utf-8', errors='ignore')[:5000],
+            "stderr": stderr.decode('utf-8', errors='ignore')[:5000],
+        }
+
+    except asyncio.TimeoutError:
+        return {
+            "status": "error",
+            "message": f"Command timed out after {timeout} seconds"
+        }
+    except Exception as e:
+        return {
+            "status": "error",
+            "message": f"Failed to run command: {str(e)}"
+        }
+
+
+async def get_git_diff_async(
+        repo_path: str,
+        file_path: Optional[str] = None
+) -> Dict[str, Any]:
+    """Get git diff for tracking changes."""
+    try:
+        cmd = ["git", "diff"]
+        if file_path:
+            cmd.append(file_path)
+
+        process = await asyncio.create_subprocess_exec(
+            *cmd,
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.PIPE,
+            cwd=repo_path
+        )
+
+        stdout, stderr = await asyncio.wait_for(
+            process.communicate(),
+            timeout=10
+        )
+
+        if process.returncode != 0:
+            return {
+                "status": "error",
+                "message": stderr.decode('utf-8', errors='ignore')
+            }
+
+        diff = stdout.decode('utf-8', errors='ignore')
+
+        return {
+            "status": "success",
+            "diff": diff,
+            "has_changes": bool(diff.strip())
+        }
+
+    except Exception as e:
+        return {
+            "status": "error",
+            "message": f"Failed to get git diff: {str(e)}"
+        }
+
+
+async def analyze_code_structure_async(
+        repo_path: str,
+        file_path: str
+) -> Dict[str, Any]:
+    """Analyze code structure (functions, classes, imports)."""
+    try:
+        full_path = Path(repo_path) / file_path
+
+        if not full_path.exists():
+            return {
+                "status": "error",
+                "message": f"File not found: {file_path}"
+            }
+
+        loop = asyncio.get_event_loop()
+        with ThreadPoolExecutor() as executor:
+            content = await loop.run_in_executor(
+                executor,
+                lambda: full_path.read_text(encoding='utf-8')
+            )
+
+        # Simple regex-based analysis
+        import re
+
+        structure = {
+            "functions": [],
+            "classes": [],
+            "imports": [],
+        }
+
+        # Detect language
+        ext = full_path.suffix
+
+        if ext in ['.py']:
+            structure['functions'] = re.findall(r'def (\w+)\(', content)
+            structure['classes'] = re.findall(r'class (\w+)[\(:]', content)
+            structure['imports'] = re.findall(
+                r'(?:from|import) ([\w.]+)', content)
+        elif ext in ['.js', '.ts', '.jsx', '.tsx']:
+            structure['functions'] = re.findall(
+                r'function (\w+)\(|const (\w+)\s*=\s*\(.*?\)\s*=>', content)
+            structure['classes'] = re.findall(r'class (\w+)', content)
+            structure['imports'] = re.findall(
+                r'import .+ from [\'"](.+)[\'"]', content)
+
+        # Flatten function matches (handles tuple from regex alternation)
+        structure['functions'] = [f for match in structure['functions'] for f in
+                                  (match if isinstance(match, tuple) else [match]) if f]
+
+        return {
+            "status": "success",
+            "file": str(file_path),
+            "language": ext[1:],
+            "structure": structure,
+            "total_lines": len(content.split('\n'))
+        }
+
+    except Exception as e:
+        return {
+            "status": "error",
+            "message": f"Failed to analyze code: {str(e)}"
+        }
+
 
 def validate_path(repo_path: str, file_path: str) -> tuple[bool, str, Optional[Path]]:
     """
@@ -224,7 +636,8 @@ async def ripgrep_search_async(
                 if data.get("type") == "match":
                     match_data = data["data"]
                     matches.append({
-                        "file": normalize_path(match_data["path"]["text"]),  # Normalize paths
+                        # Normalize paths
+                        "file": normalize_path(match_data["path"]["text"]),
                         "line_number": match_data["line_number"],
                         "line": match_data["lines"]["text"],
                         "context": match_data.get("submatches", []),
@@ -273,7 +686,8 @@ async def list_files_async(
     - Clearer error messages
     """
     try:
-        cmd = ["rg", "--files", repo_path, "--threads=4", "--follow"]  # Follow symlinks
+        cmd = ["rg", "--files", repo_path,
+               "--threads=4", "--follow"]  # Follow symlinks
 
         # Add ignore patterns
         for ignore in IGNORE_PATTERNS:
@@ -304,7 +718,8 @@ async def list_files_async(
             }
 
         files = result.stdout.strip().split('\n') if result.stdout else []
-        files = [normalize_path(f) for f in files if f]  # Normalize and remove empty strings
+        # Normalize and remove empty strings
+        files = [normalize_path(f) for f in files if f]
 
         if not files:
             return {
