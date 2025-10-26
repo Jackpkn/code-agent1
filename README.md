@@ -1,5 +1,9 @@
 # CodePilot Server
 
+https://github.com/user-attachments/assets/9bc8753c-0958-449d-bfbb-a70baab01611
+
+
+
 A high-performance API server for code analysis and generation, built with FastAPI and integrated with Google Cloud services.
 
 ## Features
